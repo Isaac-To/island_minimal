@@ -1,4 +1,4 @@
-from messaging import ChatRoom
+from messaging import ChatRoom, Message
 
 class RegionModifier:
     def __init__(self, name: str, resource_modifiers: dict):

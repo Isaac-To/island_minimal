@@ -3,6 +3,11 @@ class Message:
         self.sender = sender
         self.content = content
 
+class Action:
+    def __init__(self, name: str, action_type: str, details: dict):
+        self.name = name
+        self.action_type = action_type
+        self.details = details
 
 class ChatRoom:
     def __init__(self, name: str):

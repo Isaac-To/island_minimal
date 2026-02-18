@@ -2,9 +2,10 @@ from openai import OpenAI
 import os
 import dotenv
 import random
+import json
 
 from region import Region, Beach, Forest, Cave, Plains
-from messaging import Message
+from messaging import Action, Message
 
 dotenv.load_dotenv()  # Load environment variables from .env file
 
@@ -31,24 +32,119 @@ client = OpenAI(
 
 
 class Agent:
-    def __init__(self, name: str):
-        self.id = id(self)
-        self.name = name
-        self.gender = randomizer.choice(["male", "female"])  # Could be used for more personalized prompts
+    def __init__(self, client: OpenAI = client):
+        self.gender = randomizer.choice(
+            ["male", "female"]
+        )  # Could be used for more personalized prompts
+        self.name = (
+            client.chat.completions.create(
+                model=parameters["MODEL"],
+                messages=[
+                    {
+                        "role": "system",
+                        "content": f"Generate a unique name for an agent in a deserted island survival scenario. Do not include any additional text or formatting, just the name. For example: 'Darwin Parker' or 'Morgan Lee'. This agent is {self.gender}",
+                    }
+                ],
+                functions=[
+                    {
+                        "name": "generate_name",
+                        "description": "Generate a unique name for an agent in a deserted island survival scenario.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "name": {
+                                    "type": "string",
+                                    "description": "The unique name generated for the agent.",
+                                }
+                            },
+                            "required": ["name"],
+                        },
+                    }
+                ],
+                temperature=0.7,
+                max_tokens=10,
+            )
+            .choices[0]
+            .message.content.strip()  # type: ignore
+        )
         self.stats = {
             "health": 1.0,
             "hunger": 0.0,
             "thirst": 0.0,
             "temperature_delta": 0.0,  # Offset from ideal temperature
         }
-        self.memory = ""  # Storage representation of the agent's memory
-        self.tools = {
-            "gather": "Gather resources from the environment.",
-            "move": "Move to a different region.",
-            "eat": "Consume food to reduce hunger.",
-            "drink": "Consume water to reduce thirst.",
-            "build": "Use resources to build shelter or tools.",
+        # Start off with a backstory in memory
+        self.memory = (
+            client.chat.completions.create(
+                model=parameters["MODEL"],
+                messages=[
+                    {
+                        "role": "system",
+                        "content": f"Generate a brief backstory from the 1st person perspective for a survivor named {self.name} stranded on a deserted island. Include their personality, skills. Keep it concise, around 2-3 sentences. Be diverse, creative, and avoid clichés. They can be villainous, heroic, or anywhere in between. Do not include any additional text or formatting, just the backstory. You can include specific moments in their life that shaped them. Be sure to make the backstory unique and interesting.",
+                    }
+                ],
+                temperature=0.7,
+                max_tokens=1024,
+            )
+            .choices[0]
+            .message.content.strip()
+        )  # type: ignore
+        self.inventory = {}
+
+    def state_summary(self):
+        health_thresholds = {
+            "healthy": 0.7,
+            "injured": 0.4,
+            "critical": 0.1,
         }
+        hunger_thresholds = {
+            "satiated": 0.3,
+            "hungry": 0.7,
+            "starving": 0.9,
+        }
+        thirst_thresholds = {
+            "hydrated": 0.3,
+            "thirsty": 0.7,
+            "dehydrated": 0.9,
+        }
+        temp_thresholds = {
+            "comfortable": (-0.5, 0.5),
+            "cold": (-float("inf"), -0.5),
+            "hot": (0.5, float("inf")),
+        }
+        health_status = next(
+            (
+                status
+                for status, threshold in health_thresholds.items()
+                if self.stats["health"] >= threshold
+            ),
+            "critical",
+        )
+        hunger_status = next(
+            (
+                status
+                for status, threshold in hunger_thresholds.items()
+                if self.stats["hunger"] <= threshold
+            ),
+            "starving",
+        )
+        thirst_status = next(
+            (
+                status
+                for status, threshold in thirst_thresholds.items()
+                if self.stats["thirst"] <= threshold
+            ),
+            "dehydrated",
+        )
+        temp_status = next(
+            (
+                status
+                for status, (low, high) in temp_thresholds.items()
+                if low <= self.stats["temperature_delta"] <= high
+            ),
+            "uncomfortable",
+        )
+        return f"{health_status}, {hunger_status}, {thirst_status}, {temp_status}"
 
     def condense_memory(self):
         # TODO: Summarize memory piecewise when it exceeds a certain length
@@ -57,13 +153,13 @@ class Agent:
     def recieve_msg(self, msg: Message):
         self.memory += f"\nMessage from {msg.sender}: {msg.content}"
 
+    def recieve_action(self, action_msg: Action):
+        self.memory += f"\nAction taken by {action_msg.name}: {action_msg.action_type} with details {action_msg.details}"
+
     def base_prompt(self, region: Region):
-        system_prompt = f"""You are {self.name}, a {self.gender} survivor on a deserted island. You are currently in {region.name}. Your current stats are: {self.stats}. The resources available in this region are: {region.base_resource}. 
+        system_prompt = f"""You are {self.name}, a {self.gender} survivor on a deserted island. You are currently in {region.name}. You are currently {self.state_summary()}. The resources available in this region are: {region.natural_langauge_description()}. 
 
         This is your memory: {self.memory}
-
-        These are actions that you can take in your action phase:
-        {self.tools}
 
         Other agents in your vicinity: {region.chat_room.users}
         """
@@ -71,7 +167,7 @@ class Agent:
 
     def speak(self, region: Region, client: OpenAI):
         base_prompt = self.base_prompt(region)
-        # Define function schema for sending a message to the chat room
+        # Standardized send_message schema — model MUST call this
         functions = [
             {
                 "name": "send_message",
@@ -85,21 +181,190 @@ class Agent:
                         }
                     },
                     "required": ["content"],
+                    "additionalProperties": False,
                 },
             }
         ]
-        prompt = f"{base_prompt}\n\nWhat message would you like to send to the other agents in your region? Respond with a JSON object containing the 'content' field for the message."
+
+        prompt = (
+            f"{base_prompt}\n\nDecide a single short message to send to other agents. "
+            "You MUST respond by calling the `send_message` function (no plain text). "
+            "Return an object matching the schema exactly."
+        )
+
         communication = client.chat.completions.create(
             model=parameters["MODEL"],
             messages=[
                 {"role": "system", "content": base_prompt},
                 {"role": "user", "content": prompt},
             ],
-            functions=functions,  # use 'functions' param for function-calling # type: ignore
-            temperature=0.7,
-            max_tokens=1024,
+            functions=functions,  # type: ignore
+            function_call={"name": "send_message"},  # force function call
+            temperature=0.0,  # deterministic
+            max_tokens=200,
         )
-        return communication.choices[0].message
+
+        msg = communication.choices[0].message
+
+        def _parse_func_args(message):
+            func_call = getattr(message, "function_call", None)
+            raw = getattr(func_call, "arguments", {}) if func_call else {}
+            if isinstance(raw, str):
+                try:
+                    return json.loads(raw) if raw else {}
+                except Exception:
+                    return {}
+            if isinstance(raw, dict):
+                return raw
+            return {}
+
+        args = _parse_func_args(msg)
+        content = args.get("content") if isinstance(args, dict) else None
+
+        # Basic validation — retry once if empty/malformed
+        if not content or not isinstance(content, str) or not content.strip():
+            retry = client.chat.completions.create(
+                model=parameters["MODEL"],
+                messages=[
+                    {"role": "system", "content": base_prompt},
+                    {
+                        "role": "user",
+                        "content": "Previous output was invalid — please return a valid `send_message` function call containing {'content': '<your message>'}.",
+                    },
+                ],
+                functions=functions,  # type: ignore
+                function_call={"name": "send_message"},
+                temperature=0.0,
+                max_tokens=200,
+            )
+            return retry.choices[0].message
+
+        return msg
+
+    def act(self, region: Region, client: OpenAI):
+        base_prompt = self.base_prompt(region)
+        # Single standardized function schema — model MUST call this
+        functions = [
+            {
+                "name": "perform_action",
+                "description": "Standardized action: return { action: <string>, parameters: {...} }",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": {
+                            "type": "string",
+                            "enum": ["gather", "move", "build", "eat", "drink", "idle"],
+                            "description": "One of the supported actions.",
+                        },
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "resource": {"type": "string"},
+                                "destination": {"type": "string"},
+                                "structure_type": {"type": "string"},
+                                "amount": {"type": "integer", "minimum": 1},
+                            },
+                            "additionalProperties": False,
+                        },
+                    },
+                    "required": ["action"],
+                    "additionalProperties": False,
+                },
+            }
+        ]
+
+        prompt = (
+            f"{base_prompt}\n\nDecide a single action for the agent. "
+            "You MUST respond by calling the `perform_action` function (no plain text). "
+            "Return a JSON object matching the function schema exactly."
+        )
+
+        # Force the assistant to use the standardized function call for determinism
+        response = client.chat.completions.create(
+            model=parameters["MODEL"],
+            messages=[
+                {"role": "system", "content": base_prompt},
+                {"role": "user", "content": prompt},
+            ],
+            functions=functions,  # type: ignore
+            function_call={"name": "perform_action"},  # force function call
+            temperature=0.0,  # deterministic
+            max_tokens=400,
+        )
+
+        msg = response.choices[0].message
+
+        # parse function_call arguments robustly
+        def _parse_func_args(message):
+            func_call = getattr(message, "function_call", None)
+            raw = getattr(func_call, "arguments", {}) if func_call else {}
+            if isinstance(raw, str):
+                try:
+                    return json.loads(raw) if raw else {}
+                except Exception:
+                    return {}
+            if isinstance(raw, dict):
+                return raw
+            return {}
+
+        args = _parse_func_args(msg)
+        action_name = args.get("action")
+        details = args.get("parameters", {}) if isinstance(args, dict) else {}
+
+        # Basic schema validation (retry once if invalid)
+        allowed = {"gather", "move", "build", "eat", "drink", "idle"}
+        if not action_name or action_name not in allowed:
+            # one re-prompt to correct malformed responses
+            retry = client.chat.completions.create(
+                model=parameters["MODEL"],
+                messages=[
+                    {"role": "system", "content": base_prompt},
+                    {
+                        "role": "user",
+                        "content": "Previous output was invalid — please return a valid `perform_action` function call matching the schema.",
+                    },
+                ],
+                functions=functions,  # type: ignore
+                function_call={"name": "perform_action"},
+                temperature=0.0,
+                max_tokens=400,
+            )
+            args = _parse_func_args(retry.choices[0].message)
+            action_name = args.get("action")
+            details = args.get("parameters", {}) if isinstance(args, dict) else {}
+
+        if action_name and action_name in allowed:
+            return Action(self.name, action_name, details)
+
+        # Otherwise try to parse content as JSON (fallback)
+        content = msg.content or ""
+        try:
+            parsed = json.loads(content)
+            action_name = (
+                parsed.get("action") or parsed.get("name") or parsed.get("action_type")
+            )
+            details = (
+                {
+                    k: v
+                    for k, v in parsed.items()
+                    if k not in ("action", "name", "action_type")
+                }
+                if isinstance(parsed, dict)
+                else {}
+            )
+            if action_name:
+                return Action(self.name, action_name, details)
+        except Exception:
+            pass
+
+        # Last-resort fallback: treat plain text as an 'idle' or simple action
+        if content.strip():
+            parts = content.strip().split()
+            action_name = parts[0].lower()
+            details = {"raw": " ".join(parts[1:])} if len(parts) > 1 else {}
+            return Action(self.name, action_name, details)
+
+        return Action(self.name, "idle", {})
 
 
 class World:
@@ -112,89 +377,73 @@ class World:
         }
         for region in self.regions.values():
             region.apply_modifiers()  # Ensure true_resource is initialized correctly
-        agent_names = []
-        fail_count = 0
-        self.agents = [Agent(name="") for _ in range(agent_count)]
-        while len(agent_names) < agent_count:
-            try:
-                name = (
-                    client.chat.completions.create(
-                        model=parameters["MODEL"],
-                        messages=[
-                            {
-                                "role": "system",
-                                "content": f"Generate a unique name for an agent in a deserted island survival scenario. Do not include any additional text or formatting, just the name. For example: 'Darwin Parker' or 'Morgan Lee'. This agent is {self.agents[len(agent_names)].gender}",
-                            }
-                        ],
-                        functions=[
-                            {
-                                "name": "generate_name",
-                                "description": "Generate a unique name for an agent in a deserted island survival scenario.",
-                                "parameters": {
-                                    "type": "object",
-                                    "properties": {
-                                        "name": {
-                                            "type": "string",
-                                            "description": "The unique name generated for the agent.",
-                                        }
-                                    },
-                                    "required": ["name"],
-                                },
-                            }
-                        ],
-                        temperature=0.7,
-                        max_tokens=10,
-                    )
-                    .choices[0]
-                    .message.content.strip()  # type: ignore
-                )
-
-                if name in agent_names:
-                    continue  # Regenerate if name is not unique
-                agent_names.append(name)
-            except Exception as e:
-                print(f"Error generating name: {e}")
-                fail_count += 1
-                if fail_count > 5:
-                    print(
-                        "Failed to generate unique names after multiple attempts. Using fallback names."
-                    )
-                    name = f"Agent_{len(agent_names) + 1}"
+        self.agents = [Agent(client=client) for _ in range(agent_count)]
         for agent in self.agents:
-            # Assign generated names to agents
-            agent.name = agent_names[self.agents.index(agent)]
             # All agents start on the beach
-            self.regions["beach"].chat_room.users.append(agent.id)
+            self.regions["beach"].chat_room.users.append(agent.name)
 
     def move_agent(self, agent_id: int, from_region: str, to_region: str):
         if agent_id in self.regions[from_region].chat_room.users:
             self.regions[from_region].chat_room.users.remove(agent_id)
             self.regions[to_region].chat_room.users.append(agent_id)
 
-    def get_agent_region(self, agent_id: int) -> str:
+    def get_agent_region(self, agent_name: str) -> str:
         for region_name, region in self.regions.items():
-            if agent_id in region.chat_room.users:
+            if agent_name in region.chat_room.users:
                 return region_name
         return "Unknown"
 
     def send_message(self, sender: str, content: str, region_name: str):
         msg = Message(sender, content)
         for agent in self.agents:
-            if agent.id in self.regions[region_name].chat_room.users:
+            if agent.name in self.regions[region_name].chat_room.users:
                 agent.recieve_msg(msg)
+
+    def send_action(self, agent: Agent, action_msg: Action, region: Region):
+        for other_agent in self.agents:
+            if other_agent.name in region.chat_room.users and (
+                randomizer.random() < 0.5
+                or action_msg.name == agent.name
+                or action_msg.details.get("target_agent_name") == other_agent.name
+            ):  # 50% chance other agents are aware of the action unless the action is performed by themselves or are targeting them
+                other_agent.recieve_action(action_msg)
 
     def step(self):
         # Communication phase
         for agent in self.agents:
-            region_name = self.get_agent_region(agent.id)
+            region_name = self.get_agent_region(agent.name)
             region = self.regions[region_name]
             comm_msg = agent.speak(region, client)  # Generate message
-            print(f"{agent.name} in {region_name}: {comm_msg.content}")
-            self.send_message(
-                agent.name, comm_msg.content, region_name # type: ignore
-            )  #  type: ignore Forward message to other agents in the same region
+
+            # Extract message text whether model returned a function_call or plain content
+            if getattr(comm_msg, "function_call", None):
+                raw_args = getattr(comm_msg.function_call, "arguments", {})
+                if isinstance(raw_args, str):
+                    try:
+                        comm_args = json.loads(raw_args) if raw_args else {}
+                    except Exception:
+                        comm_args = {}
+                elif isinstance(raw_args, dict):
+                    comm_args = raw_args
+                else:
+                    comm_args = {}
+                content = comm_args.get("content", "")
+            else:
+                content = comm_msg.content or ""
+
+            print(f"{agent.name} in {region_name}: {content}")
+            self.send_message(agent.name, content or "", region_name)  # ensure str
             # Print memory for debugging
-            print(f"{agent.name}'s memory: {agent.memory}")
+            # print(f"{agent.name}'s memory: {agent.memory}")
+
+        for agent in self.agents:
+            region_name = self.get_agent_region(agent.name)
+            region = self.regions[region_name]
+            action_msg = agent.act(region, client)  # Generate action (returns Action)
+            print(
+                f"{agent.name} in {region_name} takes action: {action_msg.action_type} with details {action_msg.details}"
+            )
+            self.send_action(agent, action_msg, region)  # type: ignore
 
 
 if __name__ == "__main__":

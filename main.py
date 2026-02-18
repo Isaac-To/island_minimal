@@ -410,7 +410,9 @@ class World:
 
     def step(self):
         # Communication phase
-        for agent in self.agents:
+        shuffled_agents = self.agents[:]
+        randomizer.shuffle(shuffled_agents)  # Randomize speaking order each step
+        for agent in shuffled_agents:
             region_name = self.get_agent_region(agent.name)
             region = self.regions[region_name]
             comm_msg = agent.speak(region, client)  # Generate message
@@ -436,7 +438,9 @@ class World:
             # Print memory for debugging
             # print(f"{agent.name}'s memory: {agent.memory}")
 
-        for agent in self.agents:
+        shuffled_agents = self.agents[:]
+        randomizer.shuffle(shuffled_agents)  # Randomize action order each step
+        for agent in shuffled_agents:
             region_name = self.get_agent_region(agent.name)
             region = self.regions[region_name]
             action_msg = agent.act(region, client)  # Generate action (returns Action)

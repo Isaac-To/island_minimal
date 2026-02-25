@@ -425,10 +425,10 @@ class World:
             # All agents start on the beach
             self.regions["beach"].chat_room.users.append(agent.name)
 
-    def move_agent(self, agent_id: int, from_region: str, to_region: str):
-        if agent_id in self.regions[from_region].chat_room.users:
-            self.regions[from_region].chat_room.users.remove(agent_id)
-            self.regions[to_region].chat_room.users.append(agent_id)
+    def move_agent(self, agent_name: str, from_region: str, to_region: str):
+        if agent_name in self.regions[from_region].chat_room.users:
+            self.regions[from_region].chat_room.users.remove(agent_name)
+            self.regions[to_region].chat_room.users.append(agent_name)
 
     def get_agent_region(self, agent_name: str) -> str:
         for region_name, region in self.regions.items():
@@ -493,7 +493,28 @@ class World:
             )
             self.send_action(agent, action_msg, region)  # type: ignore
 
+            # Handle move actions: update the agent's location if destination is valid
+            if action_msg.action_type == "move":
+                dest_raw = action_msg.details.get("destination", "")
+                if isinstance(dest_raw, str):
+                    dest = dest_raw.strip().lower()
+                else:
+                    dest = str(dest_raw).strip().lower()
+
+                if dest and dest in self.regions:
+                    if dest != region_name:
+                        # perform the move in world state
+                        self.move_agent(agent.name, region_name, dest)
+                        print(f"{agent.name} moved from {region_name} to {dest}")
+                    else:
+                        # moving to same region, ignore
+                        print(f"{agent.name} attempted to move to their current region ({dest}); no change.")
+                else:
+                    print(f"{agent.name} attempted to move to unknown region '{dest_raw}'; ignoring.")
+
 
 if __name__ == "__main__":
     world = World(agent_count=5)
-    world.step()
+    for step in range(3):
+        print(f"\n--- Step {step+1} ---")
+        world.step()

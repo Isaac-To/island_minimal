@@ -173,6 +173,7 @@ class Agent:
             f"are: {region.natural_langauge_description()}.\n\n"
             f"This is your memory: {self.memory}\n\n"
             f"Other agents in your vicinity: {region.chat_room.users}"
+            f"Your inventory: {', '.join(f'{k}: {v}' for k, v in self.inventory.items()) if self.inventory else 'empty'}"
         )
 
     def speak(self, region: Region) -> Any:

@@ -249,17 +249,18 @@ class Agent:
             },
             {
                 "name": "build",
-                "description": "Construct a structure or item.",
+                "description": "Construct a structure such as a shelter or ship. Shelters cost 3 stone and 5 wood. A standard ship costs 4 stone, 20 wood, 5 water and 5 food and will cause you to leave the island; a bigger ship costs 8 stone, 35 wood and 5 water and 5 food per agent, allowing everyone to leave the island.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "structure_type": {"type": "string", "description": "Type of structure (e.g. 'shelter', 'fire')"},
+                        "structure_type": {"type": "string", "description": "Type of structure (e.g. 'shelter', 'ship')"},
                         "amount": {"type": "integer", "minimum": 1, "description": "Optional scale/quantity"},
                     },
                     "required": ["structure_type"],
                     "additionalProperties": False,
                 },
             },
+
             {
                 "name": "eat",
                 "description": "Consume a food resource.",
@@ -283,7 +284,16 @@ class Agent:
             {"name": "idle", "description": "Do nothing this turn.", "parameters": {"type": "object", "properties": {}, "additionalProperties": False}},
         ]
         prompt = (
-            f"{base_prompt}\n\nDecide a single action for the agent. "
+            f"{base_prompt}\n\n"
+            "You can perform one of several actions this turn. "
+            """If you choose to use the `build` action you must specify a
+            structure_type. A shelter costs 3 stone and 5 wood and will protect
+            you from temperature extremes and danger. A ship (also known as
+            'leave_island') costs 4 stone, 20 wood, 5 water and 5 food; if you
+            successfully build a ship you will leave the island. A bigger ship
+            requires 8 stone, 35 wood, and 5 water and 5 food per agent on the
+            island; building it causes everyone to depart. """
+            "Decide a single action for the agent. "
             "You MUST respond by calling exactly one of the provided action functions (gather, move, build, eat, drink, idle) - no plain text. "
             "Return a JSON object matching the called function's schema exactly."
         )

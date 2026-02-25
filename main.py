@@ -12,6 +12,9 @@ def main():
     client = create_client()
     world = World(agent_count=5, client=client)
     for step in range(3):
+        if not world.agents:
+            print("All agents have left or died; ending simulation.")
+            break
         print(f"\n--- Step {step+1} ---")
         world.step()
 

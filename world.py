@@ -216,5 +216,74 @@ class World:
                             print(
                                 f"{agent.name} attempted to build a shelter but lacked resources (stone: {stones}, wood: {wood})"
                             )
+                elif struct in ("ship", "leave_island"):
+                    # attempt to construct a regular ship and leave the island
+                    stones = agent.inventory.get("stone", 0)
+                    wood = agent.inventory.get("wood", 0)
+                    water = agent.inventory.get("water", 0)
+                    food = agent.inventory.get("food", 0)
+                    if stones >= 4 and wood >= 20 and water >= 5 and food >= 5:
+                        # consume materials
+                        agent.inventory["stone"] = stones - 4
+                        if agent.inventory["stone"] <= 0:
+                            agent.inventory.pop("stone", None)
+                        agent.inventory["wood"] = wood - 20
+                        if agent.inventory["wood"] <= 0:
+                            agent.inventory.pop("wood", None)
+                        agent.inventory["water"] = water - 5
+                        if agent.inventory["water"] <= 0:
+                            agent.inventory.pop("water", None)
+                        agent.inventory["food"] = food - 5
+                        if agent.inventory["food"] <= 0:
+                            agent.inventory.pop("food", None)
+                        # remove the agent from world
+                        if agent in self.agents:
+                            self.agents.remove(agent)
+                        if agent.name in region.chat_room.users:
+                            region.chat_room.users.remove(agent.name)
+                        print(f"{agent.name} built a ship and left the island.")
+                    else:
+                        print(
+                            f"{agent.name} attempted to build a ship but lacked resources (stone: {stones}, wood: {wood}, water: {water}, food: {food})"
+                        )
+                elif struct in ("big ship", "bigger ship"):
+                    # build a large vessel that takes everyone off the island
+                    total_agents = len(self.agents)
+                    stones = agent.inventory.get("stone", 0)
+                    wood = agent.inventory.get("wood", 0)
+                    water = agent.inventory.get("water", 0)
+                    food = agent.inventory.get("food", 0)
+                    required_water = 5 * total_agents
+                    required_food = 5 * total_agents
+                    if (
+                        stones >= 8
+                        and wood >= 35
+                        and water >= required_water
+                        and food >= required_food
+                    ):
+                        # consume only from builder's inventory
+                        agent.inventory["stone"] = stones - 8
+                        if agent.inventory["stone"] <= 0:
+                            agent.inventory.pop("stone", None)
+                        agent.inventory["wood"] = wood - 35
+                        if agent.inventory["wood"] <= 0:
+                            agent.inventory.pop("wood", None)
+                        agent.inventory["water"] = water - required_water
+                        if agent.inventory["water"] <= 0:
+                            agent.inventory.pop("water", None)
+                        agent.inventory["food"] = food - required_food
+                        if agent.inventory["food"] <= 0:
+                            agent.inventory.pop("food", None)
+                        # remove everyone from the world and clear all chatrooms
+                        for r in self.regions.values():
+                            r.chat_room.users.clear()
+                        self.agents.clear()
+                        print(
+                            f"{agent.name} built a big ship; all survivors leave."
+                        )
+                    else:
+                        print(
+                            f"{agent.name} attempted to build a big ship but lacked resources (stone: {stones}, wood: {wood}, water: {water}/{required_water}, food: {food}/{required_food})"
+                        )
                 else:
                     print(f"{agent.name} attempted to build unknown structure '{struct}'")

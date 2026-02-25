@@ -121,14 +121,25 @@ class Agent:
     def update_needs(self):
         """Increment hunger/thirst each step and apply health penalties.
 
-        Hunger rises by 0.1 and thirst by 0.2 on every world step.  Values are
-        clamped to 1.0 so they can be used by the state_summary thresholds.
-        If an agent becomes fully starving or dehydrated (>= 1.0) they lose
-        health each step; this is intentionally simple and can be tuned later.
+        By default hunger rises by 0.1 and thirst by 0.2 on every world step,
+        but the actual rate depends on the agent's current temperature delta.
+        Cold temperatures (temperature_delta < -0.5) double the hunger rate,
+        while hot temperatures (temperature_delta > 0.5) double the thirst
+        rate.  These thresholds mirror the categories used by ``state_summary``
+        for consistency.  Values are clamped to 1.0 so they can be used by the
+        state_summary thresholds.  If an agent becomes fully starving or
+        dehydrated (>= 1.0) they lose health each step; this is intentionally
+        simple and can be tuned later.
         """
+        # determine rates; base values may be doubled depending on temperature
+        temp = self.stats.get("temperature_delta", 0.0)
+        hunger_rate = 0.1 * (2 if temp < -0.5 else 1)
+        thirst_rate = 0.2 * (2 if temp > 0.5 else 1)
+
         # increment with clamping
-        self.stats["hunger"] = min(1.0, self.stats.get("hunger", 0.0) + 0.1)
-        self.stats["thirst"] = min(1.0, self.stats.get("thirst", 0.0) + 0.2)
+        self.stats["hunger"] = min(1.0, self.stats.get("hunger", 0.0) + hunger_rate)
+        self.stats["thirst"] = min(1.0, self.stats.get("thirst", 0.0) + thirst_rate)
+
         # penalties for being at critical levels; do not clamp health here so
         # death logic elsewhere can detect when it falls below zero.  Formerly
         # we subtracted separate amounts for hunger and thirst; simplify so that

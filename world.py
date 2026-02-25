@@ -64,6 +64,96 @@ class World:
                 region.true_resource[resource] = max(0, region.true_resource.get(resource, 0) - 1)
         return gathered
 
+    def _apply_danger_events(self):
+        """Check each region for random danger events and notify agents.
+
+        The "danger" value for a region is divided by the number of agents
+        currently present. If the resulting per-agent danger exceeds a fixed
+        threshold a random event may occur. There are two possible outcomes:
+
+        * **Accident** – unavoidable damage inflicted on everyone in the region.
+          Damage is drawn from a gaussian distribution and clamped to the
+          [0.1, 0.9] range, rounded to the nearest tenth.
+        * **Beast encounter** – we roll a uniform value against the scaled
+          danger.  If the roll "passes" (greater than half the per-agent
+          danger) the agents are rewarded with one food each; otherwise each
+          agent individually takes gaussian damage in the [0.1, 0.5] range.
+
+        All events are broadcast via ``send_message`` so that every agent in
+        the affected region receives a notification and therefore adds the
+        occurrence to their memory.
+        """
+        THRESHOLD = 1.0
+        for region_name, region in self.regions.items():
+            users = region.chat_room.users
+            if not users:
+                continue
+            per_agent = region.base_danger / len(users)
+            if per_agent <= THRESHOLD:
+                continue
+            # choose accident vs beast at random
+            if randomizer.random() < 0.5:
+                # accident: each agent suffers its own random damage severity
+                def describe(d):
+                    if d >= 0.7:
+                        return "critical"
+                    if d >= 0.4:
+                        return "a lot"
+                    if d >= 0.2:
+                        return "moderate"
+                    return "light"
+
+                # send a generic broadcast first so everyone knows an accident occurred
+                self.send_message(
+                    "system",
+                    "An accident occurred injuring those present.",
+                    region_name,
+                )
+                for agent in self.agents:
+                    if agent.name in users:
+                        dmg = randomizer.gauss(0.5, 0.2)
+                        dmg = max(0.1, min(0.9, dmg))
+                        dmg = round(dmg, 1)
+                        agent.stats["health"] = max(
+                            0.0, agent.stats.get("health", 0.0) - dmg
+                        )
+                        severity = describe(dmg)
+                        agent.recieve_msg(
+                            Message(
+                                "system",
+                                f"You suffered {severity} damage in an accident.",
+                            )
+                        )
+            else:
+                # beast encounter
+                beast_roll = randomizer.uniform(0, per_agent)
+                if beast_roll > per_agent / 2:
+                    # success: everyone gets food
+                    for agent in self.agents:
+                        if agent.name in users:
+                            agent.inventory["food"] = (
+                                agent.inventory.get("food", 0) + 1
+                            )
+                    self.send_message(
+                        "system",
+                        "A beast was defeated; everyone gained food.",
+                        region_name,
+                    )
+                else:
+                    for agent in self.agents:
+                        if agent.name in users:
+                            dmg = randomizer.gauss(0.3, 0.1)
+                            dmg = max(0.1, min(0.5, dmg))
+                            dmg = round(dmg, 1)
+                            agent.stats["health"] = max(
+                                0.0, agent.stats.get("health", 0.0) - dmg
+                            )
+                    self.send_message(
+                        "system",
+                        "A beast attacked; everyone took damage.",
+                        region_name,
+                    )
+
     def send_message(self, sender: str, content: str, region_name: str):
         msg = Message(sender, content)
         for agent in self.agents:
@@ -301,3 +391,5 @@ class World:
                         )
                 else:
                     print(f"{agent.name} attempted to build unknown structure '{struct}'")
+        # after all agents have acted, handle any danger-based random events
+        self._apply_danger_events()

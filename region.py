@@ -87,8 +87,8 @@ class Forest(Region):
     def __init__(self):
         super().__init__()
         self.name = "Forest"
-        self.base_danger = 10
-        self.base_resource["water"] = 0
+        self.base_danger = 50
+        self.base_resource["water"] = 20
         self.base_resource["food"] = 20
         self.base_resource["stone"] = 10
         self.base_resource["wood"] = 30
@@ -99,8 +99,8 @@ class Cave(Region):
     def __init__(self):
         super().__init__()
         self.name = "Cave"
-        self.base_danger = 20
-        self.base_resource["water"] = 10
+        self.base_danger = 30
+        self.base_resource["water"] = 20
         self.base_resource["food"] = 0
         self.base_resource["stone"] = 30
         self.base_resource["wood"] = 0
@@ -112,7 +112,7 @@ class Plains(Region):
         super().__init__()
         self.name = "Plains"
         self.base_danger = 5
-        self.base_resource["water"] = 10
+        self.base_resource["water"] = 30
         self.base_resource["food"] = 30
         self.base_resource["stone"] = 0
         self.base_resource["wood"] = 0

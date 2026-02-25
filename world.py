@@ -36,6 +36,34 @@ class World:
                 return region_name
         return "Unknown"
 
+    def gather_resources(self, agent: Agent, region: Region) -> dict:
+        """Perform gather logic for the given agent in the provided region.
+
+        For each resource in the region, roll a 1-100 dice. If the roll exceeds
+        `100 - resource_level` then the agent successfully collects one unit of
+        that resource. The agent's inventory is incremented and the region's
+        available amount is decremented. Returns a dict of gathered amounts.
+        """
+        gathered = {}
+        # iterate over a copy since we may modify the region levels
+        for resource, level in list(region.true_resource.items()):
+            try:
+                lvl = int(level)
+            except Exception:
+                lvl = 0
+            # clamp to [0,100]
+            lvl = max(0, min(100, lvl))
+            if lvl == 0:
+                continue
+            roll = randomizer.randint(1, 100)
+            if roll > 100 - lvl:
+                # success: add to agent inventory
+                agent.inventory[resource] = agent.inventory.get(resource, 0) + 1
+                gathered[resource] = gathered.get(resource, 0) + 1
+                # subtract from region
+                region.true_resource[resource] = max(0, region.true_resource.get(resource, 0) - 1)
+        return gathered
+
     def send_message(self, sender: str, content: str, region_name: str):
         msg = Message(sender, content)
         for agent in self.agents:
@@ -64,6 +92,7 @@ class World:
                 print(f"{agent.name} in {region_name}: {content}")
                 self.send_message(agent.name, content or "", region_name)
                 print(f"{agent.name}'s memory: {agent.memory}")
+                print(f"{agent.name}'s inventory: {agent.inventory}")
 
         shuffled_agents = self.agents[:]
         randomizer.shuffle(shuffled_agents)
@@ -75,6 +104,13 @@ class World:
                 f"{agent.name} in {region_name} takes action: {action_msg.action_type} with details {action_msg.details}"
             )
             self.send_action(agent, action_msg, region)
+
+            # new gather handling: perform probabilistic resource roll for each
+            # resource in the region and update the agent's inventory.
+            if action_msg.action_type == "gather":
+                gathered = self.gather_resources(agent, region)
+                if gathered:
+                    print(f"{agent.name} gathered: {gathered}")
 
             if action_msg.action_type == "move":
                 dest_raw = action_msg.details.get("destination", "")

@@ -192,14 +192,10 @@ class Agent:
         functions = [
             {
                 "name": "gather",
-                "description": "Gather a natural resource from the current region.",
+                "description": "Gather natural resources from the current region. The system will determine which resources to collect.",
                 "parameters": {
                     "type": "object",
-                    "properties": {
-                        "resource": {"type": "string", "description": "Resource to gather (e.g. 'fish', 'wood')"},
-                        "amount": {"type": "integer", "minimum": 1, "description": "Number of units to gather"},
-                    },
-                    "required": ["resource"],
+                    "properties": {},
                     "additionalProperties": False,
                 },
             },

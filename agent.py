@@ -115,8 +115,70 @@ class Agent:
         return f"{health_status}, {hunger_status}, {thirst_status}, {temp_status}"
 
     def condense_memory(self):
-        # TODO: Summarize memory piecewise when it exceeds a certain length
-        pass
+        """Ensure memory stays within token limits by summarizing if needed.
+
+        We approximate token count by assuming 1 token ~= 5 characters.  When the
+        memory string grows beyond the ~16384 token limit we trim/summarize it.
+        The exact summarization algorithm here is simple: replace the existing
+        memory with a brief notice and retain only the most recent portion of
+        the original text.  This keeps memory from ballooning and can be called
+        after every update.
+        """
+        # constants for the approximation; defined here so tests can override if
+        # necessary.
+        MAX_TOKENS = 16384
+        CHARS_PER_TOKEN = 5
+
+        max_chars = MAX_TOKENS * CHARS_PER_TOKEN
+        if len(self.memory) <= max_chars:
+            return
+
+        # memory is too large; ask the LLM to summarize it.  We give the model
+        # the entire memory and request a concise summary.  If the call fails for
+        # any reason we fall back to a simple truncation so that the agent still
+        # remains operable.
+        prompt = (
+            "Your task is to summarize the following character memory log for a "
+            "deserted island survival simulation.  Keep the summary brief but "
+            "preserve any salient facts, personalities, or events.  Do not include "
+            "any additional commentary.\n\n" + self.memory
+        )
+        try:
+            resp = self.client.chat.completions.create(
+                model=parameters["MODEL"],
+                messages=[
+                    {"role": "system", "content": "You summarize memory logs."},
+                    {"role": "user", "content": prompt},
+                ],
+                temperature=0.5,
+                max_tokens=1024,
+            )
+            summary = resp.choices[0].message.content.strip()  # type: ignore
+            if summary:
+                self.memory = summary
+                return
+        except Exception:
+            # if anything goes wrong we fall back to a basic truncation below
+            pass
+
+        # fallback truncation behavior: keep the last half of the budget.
+        retain_chars = max_chars // 2
+        truncated = self.memory[-retain_chars:]
+        self.memory = (
+            "[Memory condensed due to size]\n" + truncated
+        )
+
+    def recieve_msg(self, msg: Message):
+        self.memory += f"\nMessage from {msg.sender}: {msg.content}"
+        # keep memory from growing unbounded
+        self.condense_memory()
+
+    def recieve_action(self, action_msg: Action):
+        self.memory += (
+            f"\nAction taken by {action_msg.name}: {action_msg.action_type} "
+            f"with details {action_msg.details}"
+        )
+        self.condense_memory()
 
     def update_needs(self, temperature_delta: float | None = None):
         """Increment hunger/thirst each step and apply health penalties.
@@ -167,15 +229,6 @@ class Agent:
             # clamp back up to 1.0
             self.stats["health"] = min(1.0, self.stats.get("health", 0.0) + heal_amount)
 
-
-    def recieve_msg(self, msg: Message):
-        self.memory += f"\nMessage from {msg.sender}: {msg.content}"
-
-    def recieve_action(self, action_msg: Action):
-        self.memory += (
-            f"\nAction taken by {action_msg.name}: {action_msg.action_type} "
-            f"with details {action_msg.details}"
-        )
 
     def base_prompt(self, region: Region) -> str:
         return (

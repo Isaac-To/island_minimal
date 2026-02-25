@@ -86,9 +86,15 @@ class World:
         # nearby survivors via a message.
         to_remove = []
         for agent in list(self.agents):
-            agent.update_needs()
+            # determine the region and whether there's a shelter
+            region_name = self.get_agent_region(agent.name)
+            region = self.regions.get(region_name)
+            # if the region has a shelter, neutralize temperature effects
+            temp = agent.stats.get("temperature_delta", 0.0)
+            if region and getattr(region, "has_shelter", False):
+                temp = 0.0
+            agent.update_needs(temperature_delta=temp)
             if agent.stats.get("health", 0) <= 0.0:
-                region_name = self.get_agent_region(agent.name)
                 # compute a human-readable reason for the death if possible
                 reasons = []
                 if agent.stats.get("hunger", 0) >= 1.0:
@@ -186,3 +192,29 @@ class World:
                     print(f"{agent.name} drank {amount} {resource}(s); thirst now {agent.stats['thirst']}")
                 else:
                     print(f"{agent.name} tried to drink {amount} {resource}(s) but only had {inv_amount}")
+
+            # building structures (shelter/home)
+            if action_msg.action_type == "build":
+                struct = action_msg.details.get("structure_type", "").strip().lower()
+                if struct in ("shelter", "home"):
+                    if region.has_shelter:
+                        print(f"{agent.name} attempted to build a shelter but one already exists.")
+                    else:
+                        stones = agent.inventory.get("stone", 0)
+                        wood = agent.inventory.get("wood", 0)
+                        if stones >= 3 and wood >= 5:
+                            # consume resources
+                            agent.inventory["stone"] = stones - 3
+                            if agent.inventory["stone"] <= 0:
+                                agent.inventory.pop("stone", None)
+                            agent.inventory["wood"] = wood - 5
+                            if agent.inventory["wood"] <= 0:
+                                agent.inventory.pop("wood", None)
+                            region.has_shelter = True
+                            print(f"{agent.name} built a shelter in {region_name}")
+                        else:
+                            print(
+                                f"{agent.name} attempted to build a shelter but lacked resources (stone: {stones}, wood: {wood})"
+                            )
+                else:
+                    print(f"{agent.name} attempted to build unknown structure '{struct}'")

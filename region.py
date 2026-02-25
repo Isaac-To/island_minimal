@@ -16,6 +16,9 @@ class Region:
         self.true_resource = self.base_resource.copy()  # Will be modified by modifiers
         self.chat_room = ChatRoom(self.name)
         self.modifiers = []
+        # whether this region has a built shelter/home; shelters neutralize
+        # temperature effects for agents inside
+        self.has_shelter = False
 
     def apply_modifiers(self, new_modifiers: list = []):
         # Add new modifiers
@@ -35,8 +38,10 @@ class Region:
             10: "dangerous",
             20: "very dangerous",
         }
+        # a shelter completely mitigates danger in the region
+        effective_danger = 0 if self.has_shelter else self.base_danger
         for threshold, desc in sorted(danger_to_text.items()):
-            if self.base_danger <= threshold:
+            if effective_danger <= threshold:
                 danger_desc = desc
                 break
         resource_to_text = {
@@ -54,6 +59,8 @@ class Region:
         desc = f"You are in a {self.name}. "
         desc += f"The danger level here is {self.base_danger} ({danger_desc}). "
         desc += f"The resources available are: {resource_indiv_text}."
+        if self.has_shelter:
+            desc += " There is a shelter here protecting inhabitants from extreme temperatures."
         return desc.strip(", ")
 
     def step(self):

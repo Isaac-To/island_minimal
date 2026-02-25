@@ -118,7 +118,7 @@ class Agent:
         # TODO: Summarize memory piecewise when it exceeds a certain length
         pass
 
-    def update_needs(self):
+    def update_needs(self, temperature_delta: float | None = None):
         """Increment hunger/thirst each step and apply health penalties.
 
         By default hunger rises by 0.1 and thirst by 0.2 on every world step,
@@ -130,9 +130,17 @@ class Agent:
         state_summary thresholds.  If an agent becomes fully starving or
         dehydrated (>= 1.0) they lose health each step; this is intentionally
         simple and can be tuned later.
+
+        If ``temperature_delta`` is provided it overrides the value stored in
+        ``self.stats``.  ``World.step`` passes ``0.0`` when the agent is inside a
+        shelter so that extreme temperatures no longer affect needs.
         """
         # determine rates; base values may be doubled depending on temperature
-        temp = self.stats.get("temperature_delta", 0.0)
+        temp = (
+            temperature_delta
+            if temperature_delta is not None
+            else self.stats.get("temperature_delta", 0.0)
+        )
         hunger_rate = 0.1 * (2 if temp < -0.5 else 1)
         thirst_rate = 0.2 * (2 if temp > 0.5 else 1)
 

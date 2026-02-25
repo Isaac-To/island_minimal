@@ -153,7 +153,19 @@ class Agent:
         # we subtracted separate amounts for hunger and thirst; simplify so that
         # health drops by 0.1 once per step if either need is maxed.
         if self.stats["hunger"] >= 1.0 or self.stats["thirst"] >= 1.0:
+            # penalty for starving or dehydrated; health may drop below zero and
+            # death is handled elsewhere in the world logic.
             self.stats["health"] -= 0.1
+        else:
+            # recover health when neither need is critical.  Base rate is 0.1
+            # per tick.  If the agent has any herbs available, the recovery rate
+            # is replaced by a flat +0.3 instead of the base amount.
+            if self.inventory.get("herbs", 0) > 0:
+                heal_amount = 0.3
+            else:
+                heal_amount = 0.1
+            # clamp back up to 1.0
+            self.stats["health"] = min(1.0, self.stats.get("health", 0.0) + heal_amount)
 
 
     def recieve_msg(self, msg: Message):
@@ -282,20 +294,27 @@ class Agent:
                     "additionalProperties": False,
                 },
             },
+            {
+                "name": "use_herbs",
+                "description": "Consume one herb from your inventory to heal yourself.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": False,
+                },
+            },
             {"name": "idle", "description": "Do nothing this turn.", "parameters": {"type": "object", "properties": {}, "additionalProperties": False}},
         ]
         prompt = (
             f"{base_prompt}\n\n"
             "You can perform one of several actions this turn. "
-            """If you choose to use the `build` action you must specify a
-            structure_type. A shelter costs 3 stone and 5 wood and will protect
-            you from temperature extremes and danger. A ship (also known as
-            'leave_island') costs 4 stone, 20 wood, 5 water and 5 food; if you
-            successfully build a ship you will leave the island. A bigger ship
-            requires 8 stone, 35 wood, and 5 water and 5 food per agent on the
-            island; building it causes everyone to depart. """
+            "If you choose to use the `build` action you must specify a structure_type. "
+            "A shelter costs 3 stone and 5 wood and will protect you from temperature extremes and danger. "
+            "A ship (also known as 'leave_island') costs 4 stone, 20 wood, 5 water and 5 food; if you successfully build a ship you will leave the island. "
+            "A bigger ship requires 8 stone, 35 wood, and 5 water and 5 food per agent on the island; building it causes everyone to depart. "
+            "You can also `eat` or `drink` resources to reduce hunger/thirst, and you may `use_herbs` (specify an amount) to heal yourself if you have herbs in your inventory. "
             "Decide a single action for the agent. "
-            "You MUST respond by calling exactly one of the provided action functions (gather, move, build, eat, drink, idle) - no plain text. "
+            "You MUST respond by calling exactly one of the provided action functions (gather, move, build, eat, drink, use_herbs, idle) - no plain text. "
             "Return a JSON object matching the called function's schema exactly."
         )
         response = self.client.chat.completions.create(

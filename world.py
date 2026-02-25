@@ -174,11 +174,25 @@ class World:
                     agent.inventory[resource] = inv_amount - amount
                     if agent.inventory[resource] <= 0:
                         agent.inventory.pop(resource, None)
-                    # simple effect: reduce hunger by a fixed amount per unit
+                    # normal food reduces hunger
                     agent.stats["hunger"] = max(0.0, agent.stats["hunger"] - 0.5 * amount)
                     print(f"{agent.name} ate {amount} {resource}(s); hunger now {agent.stats['hunger']}")
                 else:
                     print(f"{agent.name} tried to eat {amount} {resource}(s) but only had {inv_amount}")
+
+            if action_msg.action_type == "use_herbs":
+                inv_amount = agent.inventory.get("herbs", 0)
+                if inv_amount >= 1:
+                    agent.inventory["herbs"] = inv_amount - 1
+                    if agent.inventory["herbs"] <= 0:
+                        agent.inventory.pop("herbs", None)
+                    heal = 0.2
+                    agent.stats["health"] = min(1.0, agent.stats.get("health", 0.0) + heal)
+                    print(f"{agent.name} used 1 herb; health now {agent.stats['health']}")
+                    # record memory directly as well
+                    agent.recieve_action(Action(agent.name, "use_herbs", {}))
+                else:
+                    print(f"{agent.name} tried to use an herb but had none")
 
             if action_msg.action_type == "drink":
                 resource = action_msg.details.get("resource")

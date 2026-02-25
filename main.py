@@ -243,43 +243,86 @@ class Agent:
 
     def act(self, region: Region, client: OpenAI):
         base_prompt = self.base_prompt(region)
-        # Single standardized function schema — model MUST call this
+        # Split single `perform_action` into separate action tools (one function per action)
         functions = [
             {
-                "name": "perform_action",
-                "description": "Standardized action: return { action: <string>, parameters: {...} }",
+                "name": "gather",
+                "description": "Gather a natural resource from the current region.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "action": {
-                            "type": "string",
-                            "enum": ["gather", "move", "build", "eat", "drink", "idle"],
-                            "description": "One of the supported actions.",
-                        },
-                        "parameters": {
-                            "type": "object",
-                            "properties": {
-                                "resource": {"type": "string"},
-                                "destination": {"type": "string"},
-                                "structure_type": {"type": "string"},
-                                "amount": {"type": "integer", "minimum": 1},
-                            },
-                            "additionalProperties": False,
-                        },
+                        "resource": {"type": "string", "description": "Resource to gather (e.g. 'fish', 'wood')"},
+                        "amount": {"type": "integer", "minimum": 1, "description": "Number of units to gather"},
                     },
-                    "required": ["action"],
+                    "required": ["resource"],
                     "additionalProperties": False,
                 },
-            }
+            },
+            {
+                "name": "move",
+                "description": "Move to another named region.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "destination": {"type": "string", "description": "Region name to move to (beach, forest, cave, plains)"},
+                    },
+                    "required": ["destination"],
+                    "additionalProperties": False,
+                },
+            },
+            {
+                "name": "build",
+                "description": "Construct a structure or item.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "structure_type": {"type": "string", "description": "Type of structure (e.g. 'shelter', 'fire')"},
+                        "amount": {"type": "integer", "minimum": 1, "description": "Optional scale/quantity"},
+                    },
+                    "required": ["structure_type"],
+                    "additionalProperties": False,
+                },
+            },
+            {
+                "name": "eat",
+                "description": "Consume a food resource.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "resource": {"type": "string"},
+                        "amount": {"type": "integer", "minimum": 1},
+                    },
+                    "required": ["resource"],
+                    "additionalProperties": False,
+                },
+            },
+            {
+                "name": "drink",
+                "description": "Drink a liquid resource.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "resource": {"type": "string"},
+                        "amount": {"type": "integer", "minimum": 1},
+                    },
+                    "required": ["resource"],
+                    "additionalProperties": False,
+                },
+            },
+            {
+                "name": "idle",
+                "description": "Do nothing this turn.",
+                "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
+            },
         ]
 
         prompt = (
             f"{base_prompt}\n\nDecide a single action for the agent. "
-            "You MUST respond by calling the `perform_action` function (no plain text). "
-            "Return a JSON object matching the function schema exactly."
+            "You MUST respond by calling exactly one of the provided action functions (gather, move, build, eat, drink, idle) — no plain text. "
+            "Return a JSON object matching the called function's schema exactly."
         )
 
-        # Force the assistant to use the standardized function call for determinism
+        # Let the model choose which action-function to call (function_call omitted → auto)
         response = client.chat.completions.create(
             model=parameters["MODEL"],
             messages=[
@@ -287,8 +330,7 @@ class Agent:
                 {"role": "user", "content": prompt},
             ],
             functions=functions,  # type: ignore
-            function_call={"name": "perform_action"},  # force function call
-            temperature=0.0,  # deterministic
+            temperature=0.0,
             max_tokens=400,
         )
 
@@ -307,36 +349,38 @@ class Agent:
                 return raw
             return {}
 
-        args = _parse_func_args(msg)
-        action_name = args.get("action")
-        details = args.get("parameters", {}) if isinstance(args, dict) else {}
+        func_call = getattr(msg, "function_call", None)
+        func_name = getattr(func_call, "name", None) if func_call else None
+        args = _parse_func_args(msg) if func_call else {}
 
-        # Basic schema validation (retry once if invalid)
         allowed = {"gather", "move", "build", "eat", "drink", "idle"}
-        if not action_name or action_name not in allowed:
-            # one re-prompt to correct malformed responses
+
+        # Retry once if the model didn't call a valid function
+        if not func_name or func_name not in allowed:
             retry = client.chat.completions.create(
                 model=parameters["MODEL"],
                 messages=[
                     {"role": "system", "content": base_prompt},
                     {
                         "role": "user",
-                        "content": "Previous output was invalid — please return a valid `perform_action` function call matching the schema.",
+                        "content": "Previous output was invalid — please return a valid function call matching one of the provided action functions (gather, move, build, eat, drink, idle).",
                     },
                 ],
                 functions=functions,  # type: ignore
-                function_call={"name": "perform_action"},
                 temperature=0.0,
                 max_tokens=400,
             )
-            args = _parse_func_args(retry.choices[0].message)
-            action_name = args.get("action")
-            details = args.get("parameters", {}) if isinstance(args, dict) else {}
+            msg = retry.choices[0].message
+            func_call = getattr(msg, "function_call", None)
+            func_name = getattr(func_call, "name", None) if func_call else None
+            args = _parse_func_args(msg) if func_call else {}
 
-        if action_name and action_name in allowed:
-            return Action(self.name, action_name, details)
+        if func_name in allowed:
+            # Normalize details: only include provided keys
+            details = {k: v for k, v in (args or {}).items() if v is not None}
+            return Action(self.name, func_name, details)
 
-        # Otherwise try to parse content as JSON (fallback)
+        # Fallbacks: parse JSON/plain text as before
         content = msg.content or ""
         try:
             parsed = json.loads(content)
@@ -357,7 +401,6 @@ class Agent:
         except Exception:
             pass
 
-        # Last-resort fallback: treat plain text as an 'idle' or simple action
         if content.strip():
             parts = content.strip().split()
             action_name = parts[0].lower()
@@ -410,33 +453,34 @@ class World:
 
     def step(self):
         # Communication phase
-        shuffled_agents = self.agents[:]
-        randomizer.shuffle(shuffled_agents)  # Randomize speaking order each step
-        for agent in shuffled_agents:
-            region_name = self.get_agent_region(agent.name)
-            region = self.regions[region_name]
-            comm_msg = agent.speak(region, client)  # Generate message
+        for i in range(3): # Each agent gets 3 chances to speak each turn to allow for back-and-forth communication
+            shuffled_agents = self.agents[:]
+            randomizer.shuffle(shuffled_agents)  # Randomize speaking order each step
+            for agent in shuffled_agents:
+                region_name = self.get_agent_region(agent.name)
+                region = self.regions[region_name]
+                comm_msg = agent.speak(region, client)  # Generate message
 
-            # Extract message text whether model returned a function_call or plain content
-            if getattr(comm_msg, "function_call", None):
-                raw_args = getattr(comm_msg.function_call, "arguments", {})
-                if isinstance(raw_args, str):
-                    try:
-                        comm_args = json.loads(raw_args) if raw_args else {}
-                    except Exception:
+                # Extract message text whether model returned a function_call or plain content
+                if getattr(comm_msg, "function_call", None):
+                    raw_args = getattr(comm_msg.function_call, "arguments", {})
+                    if isinstance(raw_args, str):
+                        try:
+                            comm_args = json.loads(raw_args) if raw_args else {}
+                        except Exception:
+                            comm_args = {}
+                    elif isinstance(raw_args, dict):
+                        comm_args = raw_args
+                    else:
                         comm_args = {}
-                elif isinstance(raw_args, dict):
-                    comm_args = raw_args
+                    content = comm_args.get("content", "")
                 else:
-                    comm_args = {}
-                content = comm_args.get("content", "")
-            else:
-                content = comm_msg.content or ""
+                    content = comm_msg.content or ""
 
-            print(f"{agent.name} in {region_name}: {content}")
-            self.send_message(agent.name, content or "", region_name)  # ensure str
-            # Print memory for debugging
-            # print(f"{agent.name}'s memory: {agent.memory}")
+                print(f"{agent.name} in {region_name}: {content}")
+                self.send_message(agent.name, content or "", region_name)  # ensure str
+                # Print memory for debugging
+                print(f"{agent.name}'s memory: {agent.memory}")
 
         shuffled_agents = self.agents[:]
         randomizer.shuffle(shuffled_agents)  # Randomize action order each step

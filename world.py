@@ -1,10 +1,13 @@
 from typing import Optional
 
 from config import randomizer
+import logging
 from region import Beach, Forest, Cave, Plains, Region
 from messaging import Action, Message
 from agent import Agent
 from ai_client import extract_message_content
+
+logger = logging.getLogger(__name__)
 
 
 class World:
@@ -109,45 +112,43 @@ class World:
                     "An accident occurred injuring those present.",
                     region_name,
                 )
-                for agent in self.agents:
-                    if agent.name in users:
-                        dmg = randomizer.gauss(0.5, 0.2)
-                        dmg = max(0.1, min(0.9, dmg))
-                        dmg = round(dmg, 1)
-                        agent.stats["health"] = max(
-                            0.0, agent.stats.get("health", 0.0) - dmg
+                # affect only agents that are actually present in this region
+                present_agents = [a for a in self.agents if a.name in users]
+                for agent in present_agents:
+                    dmg = randomizer.gauss(0.5, 0.2)
+                    dmg = max(0.1, min(0.9, dmg))
+                    dmg = round(dmg, 1)
+                    agent.stats["health"] = max(
+                        0.0, agent.stats.get("health", 0.0) - dmg
+                    )
+                    severity = describe(dmg)
+                    agent.recieve_msg(
+                        Message(
+                            "system",
+                            f"You suffered {severity} damage in an accident.",
                         )
-                        severity = describe(dmg)
-                        agent.recieve_msg(
-                            Message(
-                                "system",
-                                f"You suffered {severity} damage in an accident.",
-                            )
-                        )
+                    )
             else:
                 # beast encounter
                 beast_roll = randomizer.uniform(0, per_agent)
+                present_agents = [a for a in self.agents if a.name in users]
                 if beast_roll > per_agent / 2:
-                    # success: everyone gets food
-                    for agent in self.agents:
-                        if agent.name in users:
-                            agent.inventory["food"] = (
-                                agent.inventory.get("food", 0) + 1
-                            )
+                    # success: everyone present gets food
+                    for agent in present_agents:
+                        agent.inventory["food"] = agent.inventory.get("food", 0) + 1
                     self.send_message(
                         "system",
                         "A beast was defeated; everyone gained food.",
                         region_name,
                     )
                 else:
-                    for agent in self.agents:
-                        if agent.name in users:
-                            dmg = randomizer.gauss(0.3, 0.1)
-                            dmg = max(0.1, min(0.5, dmg))
-                            dmg = round(dmg, 1)
-                            agent.stats["health"] = max(
-                                0.0, agent.stats.get("health", 0.0) - dmg
-                            )
+                    for agent in present_agents:
+                        dmg = randomizer.gauss(0.3, 0.1)
+                        dmg = max(0.1, min(0.5, dmg))
+                        dmg = round(dmg, 1)
+                        agent.stats["health"] = max(
+                            0.0, agent.stats.get("health", 0.0) - dmg
+                        )
                     self.send_message(
                         "system",
                         "A beast attacked; everyone took damage.",
@@ -215,10 +216,10 @@ class World:
                 region = self.regions[region_name]
                 comm_msg = agent.speak(region)
                 content = extract_message_content(comm_msg)
-                print(f"{agent.name} in {region_name}: {content}")
+                logger.info(f"%s in %s: %s", agent.name, region_name, content)
                 self.send_message(agent.name, content or "", region_name)
-                print(f"{agent.name}'s memory: {agent.memory}")
-                print(f"{agent.name}'s inventory: {agent.inventory}")
+                logger.info("%s's memory: %s", agent.name, agent.memory)
+                logger.info("%s's inventory: %s", agent.name, agent.inventory)
 
         shuffled_agents = self.agents[:]
         randomizer.shuffle(shuffled_agents)
@@ -226,8 +227,12 @@ class World:
             region_name = self.get_agent_region(agent.name)
             region = self.regions[region_name]
             action_msg = agent.act(region)
-            print(
-                f"{agent.name} in {region_name} takes action: {action_msg.action_type} with details {action_msg.details}"
+            logger.info(
+                "%s in %s takes action: %s with details %s",
+                agent.name,
+                region_name,
+                action_msg.action_type,
+                action_msg.details,
             )
             self.send_action(agent, action_msg, region)
 
@@ -236,7 +241,7 @@ class World:
             if action_msg.action_type == "gather":
                 gathered = self.gather_resources(agent, region)
                 if gathered:
-                    print(f"{agent.name} gathered: {gathered}")
+                    logger.info("%s gathered: %s", agent.name, gathered)
 
             if action_msg.action_type == "move":
                 dest_raw = action_msg.details.get("destination", "")
@@ -247,13 +252,15 @@ class World:
                 if dest and dest in self.regions:
                     if dest != region_name:
                         self.move_agent(agent.name, region_name, dest)
-                        print(f"{agent.name} moved from {region_name} to {dest}")
+                        logger.info("%s moved from %s to %s", agent.name, region_name, dest)
                     else:
-                        print(
-                            f"{agent.name} attempted to move to their current region ({dest}); no change."
+                        logger.info(
+                            "%s attempted to move to their current region (%s); no change.",
+                            agent.name,
+                            dest,
                         )
                 else:
-                    print(f"{agent.name} attempted to move to unknown region '{dest_raw}'; ignoring.")
+                    logger.warning("%s attempted to move to unknown region '%s'; ignoring.", agent.name, dest_raw)
 
             # eating/drinking adjusts hunger/thirst and inventory
             if action_msg.action_type == "eat":
@@ -266,9 +273,9 @@ class World:
                         agent.inventory.pop(resource, None)
                     # normal food reduces hunger
                     agent.stats["hunger"] = max(0.0, agent.stats["hunger"] - 0.5 * amount)
-                    print(f"{agent.name} ate {amount} {resource}(s); hunger now {agent.stats['hunger']}")
+                    logger.info("%s ate %s %s(s); hunger now %s", agent.name, amount, resource, agent.stats['hunger'])
                 else:
-                    print(f"{agent.name} tried to eat {amount} {resource}(s) but only had {inv_amount}")
+                    logger.warning("%s tried to eat %s %s(s) but only had %s", agent.name, amount, resource, inv_amount)
 
             if action_msg.action_type == "use_herbs":
                 inv_amount = agent.inventory.get("herbs", 0)
@@ -278,11 +285,11 @@ class World:
                         agent.inventory.pop("herbs", None)
                     heal = 0.2
                     agent.stats["health"] = min(1.0, agent.stats.get("health", 0.0) + heal)
-                    print(f"{agent.name} used 1 herb; health now {agent.stats['health']}")
+                    logger.info("%s used 1 herb; health now %s", agent.name, agent.stats['health'])
                     # record memory directly as well
                     agent.recieve_action(Action(agent.name, "use_herbs", {}))
                 else:
-                    print(f"{agent.name} tried to use an herb but had none")
+                    logger.warning("%s tried to use an herb but had none", agent.name)
 
             if action_msg.action_type == "drink":
                 resource = action_msg.details.get("resource")
@@ -293,16 +300,16 @@ class World:
                     if agent.inventory[resource] <= 0:
                         agent.inventory.pop(resource, None)
                     agent.stats["thirst"] = max(0.0, agent.stats["thirst"] - 0.5 * amount)
-                    print(f"{agent.name} drank {amount} {resource}(s); thirst now {agent.stats['thirst']}")
+                    logger.info("%s drank %s %s(s); thirst now %s", agent.name, amount, resource, agent.stats['thirst'])
                 else:
-                    print(f"{agent.name} tried to drink {amount} {resource}(s) but only had {inv_amount}")
+                    logger.warning("%s tried to drink %s %s(s) but only had %s", agent.name, amount, resource, inv_amount)
 
             # building structures (shelter/home)
             if action_msg.action_type == "build":
                 struct = action_msg.details.get("structure_type", "").strip().lower()
                 if struct in ("shelter", "home"):
                     if region.has_shelter:
-                        print(f"{agent.name} attempted to build a shelter but one already exists.")
+                        logger.warning("%s attempted to build a shelter but one already exists.", agent.name)
                     else:
                         stones = agent.inventory.get("stone", 0)
                         wood = agent.inventory.get("wood", 0)
@@ -315,10 +322,13 @@ class World:
                             if agent.inventory["wood"] <= 0:
                                 agent.inventory.pop("wood", None)
                             region.has_shelter = True
-                            print(f"{agent.name} built a shelter in {region_name}")
+                            logger.info("%s built a shelter in %s", agent.name, region_name)
                         else:
-                            print(
-                                f"{agent.name} attempted to build a shelter but lacked resources (stone: {stones}, wood: {wood})"
+                            logger.warning(
+                                "%s attempted to build a shelter but lacked resources (stone: %s, wood: %s)",
+                                agent.name,
+                                stones,
+                                wood,
                             )
                 elif struct in ("ship", "leave_island"):
                     # attempt to construct a regular ship and leave the island
@@ -345,10 +355,15 @@ class World:
                             self.agents.remove(agent)
                         if agent.name in region.chat_room.users:
                             region.chat_room.users.remove(agent.name)
-                        print(f"{agent.name} built a ship and left the island.")
+                        logger.info("%s built a ship and left the island.", agent.name)
                     else:
-                        print(
-                            f"{agent.name} attempted to build a ship but lacked resources (stone: {stones}, wood: {wood}, water: {water}, food: {food})"
+                        logger.warning(
+                            "%s attempted to build a ship but lacked resources (stone: %s, wood: %s, water: %s, food: %s)",
+                            agent.name,
+                            stones,
+                            wood,
+                            water,
+                            food,
                         )
                 elif struct in ("big ship", "bigger ship"):
                     # build a large vessel that takes everyone off the island
@@ -382,14 +397,22 @@ class World:
                         for r in self.regions.values():
                             r.chat_room.users.clear()
                         self.agents.clear()
-                        print(
-                            f"{agent.name} built a big ship; all survivors leave."
+                        logger.info(
+                            "%s built a big ship; all survivors leave.",
+                            agent.name,
                         )
                     else:
-                        print(
-                            f"{agent.name} attempted to build a big ship but lacked resources (stone: {stones}, wood: {wood}, water: {water}/{required_water}, food: {food}/{required_food})"
+                        logger.warning(
+                            "%s attempted to build a big ship but lacked resources (stone: %s, wood: %s, water: %s/%s, food: %s/%s)",
+                            agent.name,
+                            stones,
+                            wood,
+                            water,
+                            required_water,
+                            food,
+                            required_food,
                         )
                 else:
-                    print(f"{agent.name} attempted to build unknown structure '{struct}'")
+                    logger.warning("%s attempted to build unknown structure '%s'", agent.name, struct)
         # after all agents have acted, handle any danger-based random events
         self._apply_danger_events()

@@ -16,3 +16,17 @@ parameters = {
 
 # shared random object so modules can use a single seed if desired
 randomizer = random.Random()
+
+# configure logging early so any module that imports config gets it set up
+import logging
+
+LOG_FILE = os.getenv("LOG_FILE")
+LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
+
+# basicConfig only has an effect the first time it is called, which is fine
+# since config is imported by all other modules.
+if LOG_FILE:
+    logging.basicConfig(filename=LOG_FILE, level=LOG_LEVEL, format="%(asctime)s %(levelname)s:%(name)s: %(message)s")
+else:
+    logging.basicConfig(level=LOG_LEVEL, format="%(asctime)s %(levelname)s:%(name)s: %(message)s")
+

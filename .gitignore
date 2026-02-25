@@ -1,8 +1,8 @@
 __pycache__/
 __pycache__/
-!README.md
 .env
 *.log
 *.md
+!README.md
 *.pyc
 test_*.py

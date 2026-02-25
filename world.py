@@ -80,6 +80,36 @@ class World:
                 other_agent.recieve_action(action_msg)
 
     def step(self):
+        # first, update every agent's basic needs so their subsequent decisions
+        # are aware of current hunger/thirst levels.  If an agent dies during
+        # the update we remove them before communication starts and notify
+        # nearby survivors via a message.
+        to_remove = []
+        for agent in list(self.agents):
+            agent.update_needs()
+            if agent.stats.get("health", 0) <= 0.0:
+                region_name = self.get_agent_region(agent.name)
+                # compute a human-readable reason for the death if possible
+                reasons = []
+                if agent.stats.get("hunger", 0) >= 1.0:
+                    reasons.append("starvation")
+                if agent.stats.get("thirst", 0) >= 1.0:
+                    reasons.append("dehydration")
+                if reasons:
+                    reason_str = " and ".join(reasons)
+                    death_msg = f"{agent.name} has died of {reason_str}."
+                else:
+                    death_msg = f"{agent.name} has died."
+
+                # broadcast death to everyone currently in the same region
+                self.send_message(agent.name, death_msg, region_name)
+                to_remove.append((agent, region_name))
+        for agent, region_name in to_remove:
+            if agent in self.agents:
+                self.agents.remove(agent)
+            if agent.name in self.regions[region_name].chat_room.users:
+                self.regions[region_name].chat_room.users.remove(agent.name)
+
         # Communication phase
         for _ in range(3):
             shuffled_agents = self.agents[:]
@@ -128,3 +158,31 @@ class World:
                         )
                 else:
                     print(f"{agent.name} attempted to move to unknown region '{dest_raw}'; ignoring.")
+
+            # eating/drinking adjusts hunger/thirst and inventory
+            if action_msg.action_type == "eat":
+                resource = action_msg.details.get("resource")
+                amount = int(action_msg.details.get("amount", 1))
+                inv_amount = agent.inventory.get(resource, 0)
+                if inv_amount >= amount:
+                    agent.inventory[resource] = inv_amount - amount
+                    if agent.inventory[resource] <= 0:
+                        agent.inventory.pop(resource, None)
+                    # simple effect: reduce hunger by a fixed amount per unit
+                    agent.stats["hunger"] = max(0.0, agent.stats["hunger"] - 0.5 * amount)
+                    print(f"{agent.name} ate {amount} {resource}(s); hunger now {agent.stats['hunger']}")
+                else:
+                    print(f"{agent.name} tried to eat {amount} {resource}(s) but only had {inv_amount}")
+
+            if action_msg.action_type == "drink":
+                resource = action_msg.details.get("resource")
+                amount = int(action_msg.details.get("amount", 1))
+                inv_amount = agent.inventory.get(resource, 0)
+                if inv_amount >= amount:
+                    agent.inventory[resource] = inv_amount - amount
+                    if agent.inventory[resource] <= 0:
+                        agent.inventory.pop(resource, None)
+                    agent.stats["thirst"] = max(0.0, agent.stats["thirst"] - 0.5 * amount)
+                    print(f"{agent.name} drank {amount} {resource}(s); thirst now {agent.stats['thirst']}")
+                else:
+                    print(f"{agent.name} tried to drink {amount} {resource}(s) but only had {inv_amount}")

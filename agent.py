@@ -118,6 +118,25 @@ class Agent:
         # TODO: Summarize memory piecewise when it exceeds a certain length
         pass
 
+    def update_needs(self):
+        """Increment hunger/thirst each step and apply health penalties.
+
+        Hunger rises by 0.1 and thirst by 0.2 on every world step.  Values are
+        clamped to 1.0 so they can be used by the state_summary thresholds.
+        If an agent becomes fully starving or dehydrated (>= 1.0) they lose
+        health each step; this is intentionally simple and can be tuned later.
+        """
+        # increment with clamping
+        self.stats["hunger"] = min(1.0, self.stats.get("hunger", 0.0) + 0.1)
+        self.stats["thirst"] = min(1.0, self.stats.get("thirst", 0.0) + 0.2)
+        # penalties for being at critical levels; do not clamp health here so
+        # death logic elsewhere can detect when it falls below zero.  Formerly
+        # we subtracted separate amounts for hunger and thirst; simplify so that
+        # health drops by 0.1 once per step if either need is maxed.
+        if self.stats["hunger"] >= 1.0 or self.stats["thirst"] >= 1.0:
+            self.stats["health"] -= 0.1
+
+
     def recieve_msg(self, msg: Message):
         self.memory += f"\nMessage from {msg.sender}: {msg.content}"
 

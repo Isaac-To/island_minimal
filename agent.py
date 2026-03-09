@@ -333,6 +333,21 @@ class Agent:
                     "additionalProperties": False,
                 },
             },
+            {
+                "name": "attack",
+                "description": "Attack another agent in the same region, dealing random damage.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "target_agent_name": {
+                            "type": "string",
+                            "description": "Name of the agent to attack.",
+                        }
+                    },
+                    "required": ["target_agent_name"],
+                    "additionalProperties": False,
+                },
+            },
         ]
         prompt = (
             f"{base_prompt}\n\n"
@@ -343,8 +358,9 @@ class Agent:
             "A bigger ship requires 8 stone, 35 wood, and 5 water and 5 food per agent on the island; building it causes everyone to depart. "
             "You can also `eat` or `drink` resources to reduce hunger/thirst, and you may `use_herbs` to heal yourself if you have herbs in your inventory. "
             "You can `give` items from your inventory to other agents in the same region. "
+            "You can `attack` another agent in the same region, dealing random damage between 0.1 and 0.5. "
             "Decide a single action for the agent. "
-            "You MUST respond by calling exactly one of the provided action functions (gather, move, build, eat, drink, use_herbs, give, idle) - no plain text. "
+            "You MUST respond by calling exactly one of the provided action functions (gather, move, build, eat, drink, use_herbs, give, idle, attack) - no plain text. "
             "Return a JSON object matching the called function's schema exactly."
         )
         response = self.llm_service.act(base_prompt, prompt)
@@ -358,6 +374,7 @@ class Agent:
             "use_herbs",
             "give",
             "idle",
+            "attack",
         }
         if not func_name or func_name not in allowed:
             retry = self.llm_service.retry_act(base_prompt, functions)

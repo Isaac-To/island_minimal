@@ -9,6 +9,10 @@ from ai_client import extract_message_content
 
 logger = logging.getLogger(__name__)
 
+ATTACK_DAMAGE_MIN = 0.1
+ATTACK_DAMAGE_MAX = 0.5
+ATTACK_WITNESS_PROBABILITY = 0.75
+
 
 class World:
     def __init__(self, agent_count: int, client: Optional[object] = None):
@@ -165,12 +169,27 @@ class World:
 
     def send_action(self, agent: Agent, action_msg: Action, region: Region):
         for other_agent in self.agents:
-            if other_agent.name in region.chat_room.users and (
-                randomizer.random() < 0.5
-                or action_msg.name == agent.name
-                or action_msg.details.get("target_agent_name") == other_agent.name
-            ):
-                other_agent.recieve_action(action_msg)
+            if other_agent.name in region.chat_room.users:
+                if action_msg.action_type == "attack":
+                    target_name = action_msg.details.get("target_agent_name")
+                    if (
+                        action_msg.name == agent.name
+                        or target_name == other_agent.name
+                        or randomizer.random() < ATTACK_WITNESS_PROBABILITY
+                    ):
+                        other_agent.recieve_action(action_msg)
+                elif (
+                    randomizer.random() < 0.5
+                    or action_msg.name == agent.name
+                    or action_msg.details.get("target_agent_name") == other_agent.name
+                ):
+                    other_agent.recieve_action(action_msg)
+                elif (
+                    randomizer.random() < 0.5
+                    or action_msg.name == agent.name
+                    or action_msg.details.get("target_agent_name") == other_agent.name
+                ):
+                    other_agent.recieve_action(action_msg)
 
     def step(self):
         # first, update every agent's basic needs so their subsequent decisions
@@ -220,7 +239,7 @@ class World:
                 content = extract_message_content(comm_msg)
                 logger.info(f"%s in %s: %s", agent.name, region_name, content)
                 self.send_message(agent.name, content or "", region_name)
-                logger.info("%s's memory: %s", agent.name, agent.memory)
+                # logger.info("%s's memory: %s", agent.name, agent.memory)
                 logger.info("%s's inventory: %s", agent.name, agent.inventory)
 
         shuffled_agents = self.agents[:]
@@ -400,6 +419,66 @@ class World:
                     logger.info(
                         "%s gave %d %s to %s", agent.name, amount, resource, target_name
                     )
+
+            if action_msg.action_type == "attack":
+                target_name = action_msg.details.get("target_agent_name")
+                target_agent = None
+
+                for other_agent in self.agents:
+                    if other_agent.name == target_name:
+                        target_agent = other_agent
+                        break
+
+                if not target_agent:
+                    logger.warning(
+                        "%s tried to attack unknown agent '%s'",
+                        agent.name,
+                        target_name,
+                    )
+                elif target_name not in region.chat_room.users:
+                    logger.warning(
+                        "%s tried to attack %s but they are not in the same region",
+                        agent.name,
+                        target_name,
+                    )
+                elif target_name == agent.name:
+                    logger.warning("%s tried to attack themselves", agent.name)
+                else:
+                    damage = randomizer.uniform(ATTACK_DAMAGE_MIN, ATTACK_DAMAGE_MAX)
+                    damage = round(damage, 1)
+                    target_agent.stats["health"] = max(
+                        0.0, target_agent.stats.get("health", 0.0) - damage
+                    )
+                    logger.info(
+                        "%s attacked %s dealing %.1f damage",
+                        agent.name,
+                        target_name,
+                        damage,
+                    )
+
+                    if target_agent.stats.get("health", 0) <= 0.0:
+                        logger.info("%s died from %s's attack", target_name, agent.name)
+                        for resource, amount in target_agent.inventory.items():
+                            agent.inventory[resource] = (
+                                agent.inventory.get(resource, 0) + amount
+                            )
+                        logger.info(
+                            "%s looted %s from %s",
+                            agent.name,
+                            target_agent.inventory,
+                            target_name,
+                        )
+                        target_agent.inventory.clear()
+
+                        if target_agent in self.agents:
+                            self.agents.remove(target_agent)
+                        if target_agent.name in region.chat_room.users:
+                            region.chat_room.users.remove(target_agent.name)
+                        self.send_message(
+                            "system",
+                            f"{target_name} was killed by {agent.name}.",
+                            region_name,
+                        )
 
             # building structures (shelter/home)
             if action_msg.action_type == "build":

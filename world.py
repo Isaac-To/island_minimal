@@ -64,7 +64,9 @@ class World:
                 agent.inventory[resource] = agent.inventory.get(resource, 0) + 1
                 gathered[resource] = gathered.get(resource, 0) + 1
                 # subtract from region
-                region.true_resource[resource] = max(0, region.true_resource.get(resource, 0) - 1)
+                region.true_resource[resource] = max(
+                    0, region.true_resource.get(resource, 0) - 1
+                )
         return gathered
 
     def _apply_danger_events(self):
@@ -252,7 +254,9 @@ class World:
                 if dest and dest in self.regions:
                     if dest != region_name:
                         self.move_agent(agent.name, region_name, dest)
-                        logger.info("%s moved from %s to %s", agent.name, region_name, dest)
+                        logger.info(
+                            "%s moved from %s to %s", agent.name, region_name, dest
+                        )
                     else:
                         logger.info(
                             "%s attempted to move to their current region (%s); no change.",
@@ -260,7 +264,11 @@ class World:
                             dest,
                         )
                 else:
-                    logger.warning("%s attempted to move to unknown region '%s'; ignoring.", agent.name, dest_raw)
+                    logger.warning(
+                        "%s attempted to move to unknown region '%s'; ignoring.",
+                        agent.name,
+                        dest_raw,
+                    )
 
             # eating/drinking adjusts hunger/thirst and inventory
             if action_msg.action_type == "eat":
@@ -272,10 +280,24 @@ class World:
                     if agent.inventory[resource] <= 0:
                         agent.inventory.pop(resource, None)
                     # normal food reduces hunger
-                    agent.stats["hunger"] = max(0.0, agent.stats["hunger"] - 0.5 * amount)
-                    logger.info("%s ate %s %s(s); hunger now %s", agent.name, amount, resource, agent.stats['hunger'])
+                    agent.stats["hunger"] = max(
+                        0.0, agent.stats["hunger"] - 0.5 * amount
+                    )
+                    logger.info(
+                        "%s ate %s %s(s); hunger now %s",
+                        agent.name,
+                        amount,
+                        resource,
+                        agent.stats["hunger"],
+                    )
                 else:
-                    logger.warning("%s tried to eat %s %s(s) but only had %s", agent.name, amount, resource, inv_amount)
+                    logger.warning(
+                        "%s tried to eat %s %s(s) but only had %s",
+                        agent.name,
+                        amount,
+                        resource,
+                        inv_amount,
+                    )
 
             if action_msg.action_type == "use_herbs":
                 inv_amount = agent.inventory.get("herbs", 0)
@@ -284,8 +306,14 @@ class World:
                     if agent.inventory["herbs"] <= 0:
                         agent.inventory.pop("herbs", None)
                     heal = 0.2
-                    agent.stats["health"] = min(1.0, agent.stats.get("health", 0.0) + heal)
-                    logger.info("%s used 1 herb; health now %s", agent.name, agent.stats['health'])
+                    agent.stats["health"] = min(
+                        1.0, agent.stats.get("health", 0.0) + heal
+                    )
+                    logger.info(
+                        "%s used 1 herb; health now %s",
+                        agent.name,
+                        agent.stats["health"],
+                    )
                     # record memory directly as well
                     agent.recieve_action(Action(agent.name, "use_herbs", {}))
                 else:
@@ -299,17 +327,89 @@ class World:
                     agent.inventory[resource] = inv_amount - amount
                     if agent.inventory[resource] <= 0:
                         agent.inventory.pop(resource, None)
-                    agent.stats["thirst"] = max(0.0, agent.stats["thirst"] - 0.5 * amount)
-                    logger.info("%s drank %s %s(s); thirst now %s", agent.name, amount, resource, agent.stats['thirst'])
+                    agent.stats["thirst"] = max(
+                        0.0, agent.stats["thirst"] - 0.5 * amount
+                    )
+                    logger.info(
+                        "%s drank %s %s(s); thirst now %s",
+                        agent.name,
+                        amount,
+                        resource,
+                        agent.stats["thirst"],
+                    )
                 else:
-                    logger.warning("%s tried to drink %s %s(s) but only had %s", agent.name, amount, resource, inv_amount)
+                    logger.warning(
+                        "%s tried to drink %s %s(s) but only had %s",
+                        agent.name,
+                        amount,
+                        resource,
+                        inv_amount,
+                    )
+
+            if action_msg.action_type == "give":
+                target_name = action_msg.details.get("target_agent_name")
+                resource = action_msg.details.get("resource")
+                amount = int(action_msg.details.get("amount", 1))
+
+                # Find target agent
+                target_agent = None
+                for other_agent in self.agents:
+                    if other_agent.name == target_name:
+                        target_agent = other_agent
+                        break
+
+                # Check if giver has enough of the resource
+                inv_amount = agent.inventory.get(resource, 0)
+
+                # Validate: target exists, same region, has enough inventory, valid amount
+                if not target_agent:
+                    logger.warning(
+                        "%s tried to give to unknown agent '%s'",
+                        agent.name,
+                        target_name,
+                    )
+                elif target_name not in region.chat_room.users:
+                    logger.warning(
+                        "%s tried to give to %s but they are not in the same region",
+                        agent.name,
+                        target_name,
+                    )
+                elif amount <= 0:
+                    logger.warning(
+                        "%s tried to give invalid amount %d of %s",
+                        agent.name,
+                        amount,
+                        resource,
+                    )
+                elif inv_amount < amount:
+                    logger.warning(
+                        "%s tried to give %d %s but only had %d",
+                        agent.name,
+                        amount,
+                        resource,
+                        inv_amount,
+                    )
+                else:
+                    # Transfer successful
+                    agent.inventory[resource] = inv_amount - amount
+                    if agent.inventory[resource] <= 0:
+                        agent.inventory.pop(resource, None)
+                    target_agent.inventory[resource] = (
+                        target_agent.inventory.get(resource, 0) + amount
+                    )
+                    logger.info(
+                        "%s gave %d %s to %s", agent.name, amount, resource, target_name
+                    )
 
             # building structures (shelter/home)
             if action_msg.action_type == "build":
                 struct = action_msg.details.get("structure_type", "").strip().lower()
                 if struct in ("shelter", "home"):
                     if region.has_shelter:
-                        logger.warning("%s attempted to build a shelter but one already exists.", agent.name)
+                        logger.warning(
+                            "%s attempted to build a shelter but one already exists.",
+                            agent.name,
+                        )
                     else:
                         stones = agent.inventory.get("stone", 0)
                         wood = agent.inventory.get("wood", 0)
@@ -322,7 +422,9 @@ class World:
                             if agent.inventory["wood"] <= 0:
                                 agent.inventory.pop("wood", None)
                             region.has_shelter = True
-                            logger.info("%s built a shelter in %s", agent.name, region_name)
+                            logger.info(
+                                "%s built a shelter in %s", agent.name, region_name
+                            )
                         else:
                             logger.warning(
                                 "%s attempted to build a shelter but lacked resources (stone: %s, wood: %s)",
@@ -413,6 +515,10 @@ class World:
                             required_food,
                         )
                 else:
-                    logger.warning("%s attempted to build unknown structure '%s'", agent.name, struct)
+                    logger.warning(
+                        "%s attempted to build unknown structure '%s'",
+                        agent.name,
+                        struct,
+                    )
         # after all agents have acted, handle any danger-based random events
         self._apply_danger_events()

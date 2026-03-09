@@ -301,6 +301,30 @@ class Agent:
                 },
             },
             {
+                "name": "give",
+                "description": "Give an item from your inventory to another agent in the same region.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "target_agent_name": {
+                            "type": "string",
+                            "description": "Name of the agent to receive the item.",
+                        },
+                        "resource": {
+                            "type": "string",
+                            "description": "Type of resource to give (food, water, wood, stone, herbs).",
+                        },
+                        "amount": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "description": "Quantity to give.",
+                        },
+                    },
+                    "required": ["target_agent_name", "resource", "amount"],
+                    "additionalProperties": False,
+                },
+            },
+            {
                 "name": "idle",
                 "description": "Do nothing this turn.",
                 "parameters": {
@@ -317,14 +341,24 @@ class Agent:
             "A shelter costs 3 stone and 5 wood and will protect you from temperature extremes and danger. "
             "A ship (also known as 'leave_island') costs 4 stone, 20 wood, 5 water and 5 food; if you successfully build a ship you will leave the island. "
             "A bigger ship requires 8 stone, 35 wood, and 5 water and 5 food per agent on the island; building it causes everyone to depart. "
-            "You can also `eat` or `drink` resources to reduce hunger/thirst, and you may `use_herbs` (specify an amount) to heal yourself if you have herbs in your inventory. "
+            "You can also `eat` or `drink` resources to reduce hunger/thirst, and you may `use_herbs` to heal yourself if you have herbs in your inventory. "
+            "You can `give` items from your inventory to other agents in the same region. "
             "Decide a single action for the agent. "
-            "You MUST respond by calling exactly one of the provided action functions (gather, move, build, eat, drink, use_herbs, idle) - no plain text. "
+            "You MUST respond by calling exactly one of the provided action functions (gather, move, build, eat, drink, use_herbs, give, idle) - no plain text. "
             "Return a JSON object matching the called function's schema exactly."
         )
         response = self.llm_service.act(base_prompt, prompt)
         func_name, args = self.llm_service._parse_tool_response(response)
-        allowed = {"gather", "move", "build", "eat", "drink", "use_herbs", "idle"}
+        allowed = {
+            "gather",
+            "move",
+            "build",
+            "eat",
+            "drink",
+            "use_herbs",
+            "give",
+            "idle",
+        }
         if not func_name or func_name not in allowed:
             retry = self.llm_service.retry_act(base_prompt, functions)
             func_name, args = self.llm_service._parse_tool_response(retry)

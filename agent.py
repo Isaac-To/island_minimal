@@ -1,8 +1,10 @@
 from openai import OpenAI
 from typing import Optional, Any
+import json
 
 from config import parameters, randomizer
 from ai_client import parse_func_args, extract_message_content, create_client
+from llm_service import LLMService
 from region import Region
 from messaging import Action, Message
 
@@ -15,7 +17,8 @@ from messaging import Action, Message
 class Agent:
     def __init__(self, client: Optional[OpenAI] = None):
         # allow injection for testing; otherwise create a fresh client
-        self.client = client or create_client()
+        client_instance = client or create_client()
+        self.llm_service = LLMService(client_instance)
         self.gender = randomizer.choice(["male", "female"])
         self.name = self._generate_name()
         self.stats = {
@@ -28,63 +31,10 @@ class Agent:
         self.inventory = {}
 
     def _generate_name(self) -> str:
-        resp = self.client.chat.completions.create(
-            model=parameters["MODEL"],
-            messages=[
-                {
-                    "role": "system",
-                    "content": (
-                        f"Generate a unique name for an agent in a deserted island "
-                        f"survival scenario. Do not include any additional text or "
-                        f"formatting, just the name. For example: 'Darwin Parker' "
-                        f"or 'Morgan Lee'. This agent is {self.gender}"
-                    ),
-                }
-            ],
-            functions=[
-                {
-                    "name": "generate_name",
-                    "description": "Generate a unique name for an agent in a deserted island survival scenario.",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "name": {
-                                "type": "string",
-                                "description": "The unique name generated for the agent.",
-                            }
-                        },
-                        "required": ["name"],
-                    },
-                }
-            ],
-            temperature=0.7,
-            max_tokens=10,
-        )
-        return resp.choices[0].message.content.strip()  # type: ignore
+        return self.llm_service.generate_name(self.gender)
 
     def _generate_backstory(self) -> str:
-        resp = self.client.chat.completions.create(
-            model=parameters["MODEL"],
-            messages=[
-                {
-                    "role": "system",
-                    "content": (
-                        f"Generate a brief backstory from the 1st person perspective "
-                        f"for a survivor named {self.name} stranded on a deserted "
-                        f"island. Include their personality, skills. Keep it concise, "
-                        f"around 2-3 sentences. Be diverse, creative, and avoid "
-                        f"clich\u00e9s. They can be villainous, heroic, or anywhere in "
-                        f"between. Do not include any additional text or formatting, "
-                        f"just the backstory. You can include specific moments in "
-                        f"their life that shaped them. Be sure to make the backstory "
-                        f"unique and interesting."
-                    ),
-                }
-            ],
-            temperature=0.7,
-            max_tokens=1024,
-        )
-        return resp.choices[0].message.content.strip()  # type: ignore
+        return self.llm_service.generate_backstory(self.name, self.gender)
 
     def state_summary(self) -> str:
         health_thresholds = {"healthy": 0.7, "injured": 0.4, "critical": 0.1}
@@ -108,8 +58,11 @@ class Agent:
             "dehydrated",
         )
         temp_status = next(
-            (s for s, (low, high) in temp_thresholds.items()
-             if low <= self.stats["temperature_delta"] <= high),
+            (
+                s
+                for s, (low, high) in temp_thresholds.items()
+                if low <= self.stats["temperature_delta"] <= high
+            ),
             "uncomfortable",
         )
         return f"{health_status}, {hunger_status}, {thirst_status}, {temp_status}"
@@ -144,16 +97,7 @@ class Agent:
             "any additional commentary.\n\n" + self.memory
         )
         try:
-            resp = self.client.chat.completions.create(
-                model=parameters["MODEL"],
-                messages=[
-                    {"role": "system", "content": "You summarize memory logs."},
-                    {"role": "user", "content": prompt},
-                ],
-                temperature=0.5,
-                max_tokens=1024,
-            )
-            summary = resp.choices[0].message.content.strip()  # type: ignore
+            summary = self.llm_service.summarize_memory(prompt)
             if summary:
                 self.memory = summary
                 return
@@ -164,9 +108,7 @@ class Agent:
         # fallback truncation behavior: keep the last half of the budget.
         retain_chars = max_chars // 2
         truncated = self.memory[-retain_chars:]
-        self.memory = (
-            "[Memory condensed due to size]\n" + truncated
-        )
+        self.memory = "[Memory condensed due to size]\n" + truncated
 
     def recieve_msg(self, msg: Message):
         self.memory += f"\nMessage from {msg.sender}: {msg.content}"
@@ -229,7 +171,6 @@ class Agent:
             # clamp back up to 1.0
             self.stats["health"] = min(1.0, self.stats.get("health", 0.0) + heal_amount)
 
-
     def base_prompt(self, region: Region) -> str:
         return (
             f"You are {self.name}, a {self.gender} survivor on a deserted "
@@ -249,7 +190,12 @@ class Agent:
                 "description": "Send a message to all agents in your current region.",
                 "parameters": {
                     "type": "object",
-                    "properties": {"content": {"type": "string", "description": "The content of the message to send."}},
+                    "properties": {
+                        "content": {
+                            "type": "string",
+                            "description": "The content of the message to send.",
+                        }
+                    },
                     "required": ["content"],
                     "additionalProperties": False,
                 },
@@ -260,43 +206,24 @@ class Agent:
             "You MUST respond by calling the `send_message` function (no plain text). "
             "Return an object matching the schema exactly."
         )
-        response = self.client.chat.completions.create(
-            model=parameters["MODEL"],
-            messages=[
-                {"role": "system", "content": base_prompt},
-                {"role": "user", "content": prompt},
-            ],
-            functions=functions,  # type: ignore
-            function_call={"name": "send_message"},
-            temperature=0.0,
-            max_tokens=200,
-        )
-        msg = response.choices[0].message
-        args = parse_func_args(msg)
+        response = self.llm_service.speak(base_prompt, prompt)
+        func_name, args = self.llm_service._parse_tool_response(response)
         content = args.get("content") if isinstance(args, dict) else None
         if not content or not isinstance(content, str) or not content.strip():
-            retry = self.client.chat.completions.create(
-                model=parameters["MODEL"],
-                messages=[
-                    {"role": "system", "content": base_prompt},
-                    {"role": "user", "content": (
-                        "Previous output was invalid - please return a valid `send_message` function call containing {'content': '<your message>'}."
-                    )},
-                ],
-                functions=functions,  # type: ignore
-                function_call={"name": "send_message"},
-                temperature=0.0,
-                max_tokens=200,
-            )
-            return retry.choices[0].message
-        return msg
+            retry = self.llm_service.retry_speak(base_prompt, functions)
+            func_name, args = self.llm_service._parse_tool_response(retry)
+            content = args.get("content") if isinstance(args, dict) else ""
+
+        # Attach content to response object for backward compatibility with extract_message_content
+        response.content = content if content else ""
+        return response
 
     def act(self, region: Region) -> Action:
         base_prompt = self.base_prompt(region)
         functions = [
             {
                 "name": "gather",
-                "description": "Gather natural resources from the current region. The system will determine which resources to collect.",
+                "description": "Gather natural resources from current region. The system will determine which resources to collect.",
                 "parameters": {
                     "type": "object",
                     "properties": {},
@@ -308,31 +235,45 @@ class Agent:
                 "description": "Move to another named region.",
                 "parameters": {
                     "type": "object",
-                    "properties": {"destination": {"type": "string", "description": "Region name to move to (beach, forest, cave, plains)"}},
+                    "properties": {
+                        "destination": {
+                            "type": "string",
+                            "description": "Region name to move to (beach, forest, cave, plains)",
+                        }
+                    },
                     "required": ["destination"],
                     "additionalProperties": False,
                 },
             },
             {
                 "name": "build",
-                "description": "Construct a structure such as a shelter or ship. Shelters cost 3 stone and 5 wood. A standard ship costs 4 stone, 20 wood, 5 water and 5 food and will cause you to leave the island; a bigger ship costs 8 stone, 35 wood and 5 water and 5 food per agent, allowing everyone to leave the island.",
+                "description": "Construct a structure such as a shelter or ship. Shelters cost 3 stone and 5 wood. A standard ship costs 4 stone, 20 wood, 5 water and 5 food and will cause you to leave the island; a bigger ship costs 8 stone, 35 wood and 5 water and 5 food per agent on the island; building it causes everyone to depart the island.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "structure_type": {"type": "string", "description": "Type of structure (e.g. 'shelter', 'ship')"},
-                        "amount": {"type": "integer", "minimum": 1, "description": "Optional scale/quantity"},
+                        "structure_type": {
+                            "type": "string",
+                            "description": "Type of structure (e.g. 'shelter', 'ship')",
+                        },
+                        "amount": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "description": "Optional scale/quantity",
+                        },
                     },
                     "required": ["structure_type"],
                     "additionalProperties": False,
                 },
             },
-
             {
                 "name": "eat",
                 "description": "Consume a food resource.",
                 "parameters": {
                     "type": "object",
-                    "properties": {"resource": {"type": "string"}, "amount": {"type": "integer", "minimum": 1}},
+                    "properties": {
+                        "resource": {"type": "string"},
+                        "amount": {"type": "integer", "minimum": 1},
+                    },
                     "required": ["resource"],
                     "additionalProperties": False,
                 },
@@ -342,7 +283,10 @@ class Agent:
                 "description": "Drink a liquid resource.",
                 "parameters": {
                     "type": "object",
-                    "properties": {"resource": {"type": "string"}, "amount": {"type": "integer", "minimum": 1}},
+                    "properties": {
+                        "resource": {"type": "string"},
+                        "amount": {"type": "integer", "minimum": 1},
+                    },
                     "required": ["resource"],
                     "additionalProperties": False,
                 },
@@ -356,7 +300,15 @@ class Agent:
                     "additionalProperties": False,
                 },
             },
-            {"name": "idle", "description": "Do nothing this turn.", "parameters": {"type": "object", "properties": {}, "additionalProperties": False}},
+            {
+                "name": "idle",
+                "description": "Do nothing this turn.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": False,
+                },
+            },
         ]
         prompt = (
             f"{base_prompt}\n\n"
@@ -370,50 +322,28 @@ class Agent:
             "You MUST respond by calling exactly one of the provided action functions (gather, move, build, eat, drink, use_herbs, idle) - no plain text. "
             "Return a JSON object matching the called function's schema exactly."
         )
-        response = self.client.chat.completions.create(
-            model=parameters["MODEL"],
-            messages=[
-                {"role": "system", "content": base_prompt},
-                {"role": "user", "content": prompt},
-            ],
-            functions=functions,  # type: ignore
-            temperature=0.0,
-            max_tokens=400,
-        )
-        msg = response.choices[0].message
-        func_call = getattr(msg, "function_call", None)
-        func_name = getattr(func_call, "name", None) if func_call else None
-        args = parse_func_args(msg) if func_call else {}
-        allowed = {"gather", "move", "build", "eat", "drink", "idle"}
+        response = self.llm_service.act(base_prompt, prompt)
+        func_name, args = self.llm_service._parse_tool_response(response)
+        allowed = {"gather", "move", "build", "eat", "drink", "use_herbs", "idle"}
         if not func_name or func_name not in allowed:
-            retry = self.client.chat.completions.create(
-                model=parameters["MODEL"],
-                messages=[
-                    {"role": "system", "content": base_prompt},
-                    {"role": "user", "content": (
-                        "Previous output was invalid - please return a valid function call matching one of the provided action functions (gather, move, build, eat, drink, idle)."
-                    )},
-                ],
-                functions=functions,  # type: ignore
-                temperature=0.0,
-                max_tokens=400,
-            )
-            msg = retry.choices[0].message
-            func_call = getattr(msg, "function_call", None)
-            func_name = getattr(func_call, "name", None) if func_call else None
-            args = parse_func_args(msg) if func_call else {}
+            retry = self.llm_service.retry_act(base_prompt, functions)
+            func_name, args = self.llm_service._parse_tool_response(retry)
         if func_name in allowed:
             details = {k: v for k, v in (args or {}).items() if v is not None}
             return Action(self.name, func_name, details)
-        # fallbacks
-        content = extract_message_content(msg)
+        # fallbacks - try to extract content from response
+        content = self.llm_service._parse_text_response(response)
         try:
             parsed = json.loads(content)
             action_name = (
                 parsed.get("action") or parsed.get("name") or parsed.get("action_type")
             )
             details = (
-                {k: v for k, v in parsed.items() if k not in ("action", "name", "action_type")}
+                {
+                    k: v
+                    for k, v in parsed.items()
+                    if k not in ("action", "name", "action_type")
+                }
                 if isinstance(parsed, dict)
                 else {}
             )
@@ -421,7 +351,7 @@ class Agent:
                 return Action(self.name, action_name, details)
         except Exception:
             pass
-        if content.strip():
+        if content and content.strip():
             parts = content.strip().split()
             action_name = parts[0].lower()
             details = {"raw": " ".join(parts[1:])} if len(parts) > 1 else {}

@@ -1,5 +1,6 @@
 from messaging import ChatRoom, Message
 
+
 class RegionModifier:
     def __init__(self, name: str, resource_modifiers: dict):
         self.name = name
@@ -40,6 +41,7 @@ class Region:
         }
         # a shelter completely mitigates danger in the region
         effective_danger = 0 if self.has_shelter else self.base_danger
+        danger_desc = "unknown"
         for threshold, desc in sorted(danger_to_text.items()):
             if effective_danger <= threshold:
                 danger_desc = desc
